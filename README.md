@@ -26,13 +26,7 @@
 在目标 Linux 服务器终端直接执行：
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/225ayu31/tsubasa-env-check/main/check.sh](https://raw.githubusercontent.com/225ayu31/tsubasa-env-check/main/check.sh) | bash
-```
-
-如需关闭终端颜色输出（例如保存日志到文件）：
-
-```bash
-curl -fsSL [https://raw.githubusercontent.com/225ayu31/tsubasa-env-check/main/check.sh](https://raw.githubusercontent.com/225ayu31/tsubasa-env-check/main/check.sh) | bash -s -- --no-color
+curl -fsSL https://raw.githubusercontent.com/225ayu31/tsubasa-env-check/main/check.sh | bash
 ```
 
 ### 2. 本地运行
