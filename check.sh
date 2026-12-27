@@ -27,10 +27,10 @@ else
   C_RESET='' C_BOLD='' C_DIM='' C_RED='' C_GREEN='' C_YELLOW='' C_CYAN=''
 fi
 
+# 统一三色语义：绿=通过，黄=非关键/可优化，红=不支持/严重缺陷
 ok()   { printf "%b%s%b" "$C_GREEN" "$1" "$C_RESET"; }
 warn() { printf "%b%s%b" "$C_YELLOW" "$1" "$C_RESET"; }
 fail() { printf "%b%s%b" "$C_RED" "$1" "$C_RESET"; }
-info() { printf "%b%s%b" "$C_CYAN" "$1" "$C_RESET"; }
 
 # ---------- 基础信息采集 ----------
 OS_NAME="未知 Linux"
@@ -62,9 +62,16 @@ detect_virt() {
       *hyper-v*|*"virtual machine"*) echo "microsoft"; return ;;
     esac
   fi
-  echo "none/未知"
+  echo "未知"
 }
 VIRT=$(detect_virt)
+
+case "$VIRT" in
+  kvm)        VIRT_DISP="$(ok "kvm")" ;;
+  none)       VIRT_DISP="$(ok "none (物理机)")" ;;
+  openvz)     VIRT_DISP="$(fail "openvz (严重受限，不推荐)")" ;;
+  *)          VIRT_DISP="$(warn "$VIRT")" ;;
+esac
 
 MEM_TOTAL=$(awk '/^MemTotal:/{print int($2/1024); exit}' /proc/meminfo 2>/dev/null || true)
 MEM_AVAIL=$(awk '/^MemAvailable:/{print int($2/1024); exit}' /proc/meminfo 2>/dev/null || true)
@@ -83,12 +90,13 @@ printf "%b========================================================%b\n" "$C_CYAN
 printf "操作系统 : %s\n" "$OS_NAME"
 printf "内核版本 : %s\n" "$KERNEL"
 printf "系统架构 : %s\n" "$ARCH"
-printf "虚拟化   : %s\n" "$VIRT"
+printf "虚拟化   : %s\n" "$VIRT_DISP"
 printf "CPU 核心 : %s 核\n" "$CORES"
 
 # ---------- CPU 型号与指令集检测 ----------
 CPU_TIER="未知"
 CPU_PASS=1
+CPU_SEVERE=0
 FLAGS_NORM=""
 
 has_flag() {
@@ -102,7 +110,7 @@ flag_status() {
   if has_flag "$1"; then
     ok "支持"
   else
-    printf "%b不支持%b" "$C_DIM" "$C_RESET"
+    fail "不支持"
   fi
 }
 
@@ -112,12 +120,12 @@ if [ "$ARCH" = "x86_64" ] || [ "$ARCH" = "amd64" ]; then
   printf "CPU 型号 : %s\n" "${MODEL:-未知}"
   printf "%b--------------------------------------------------------%b\n" "$C_DIM" "$C_RESET"
   printf "%b核心指令集检测 (x86_64):%b\n" "$C_BOLD" "$C_RESET"
-  printf "  AVX-512   (avx512f)    : %s\n" "$(flag_status avx512f)"
-  printf "  GFNI      (gfni)       : %s\n" "$(flag_status gfni)"
-  printf "  VAES      (vaes)       : %s\n" "$(flag_status vaes)"
-  printf "  VPCLMUL   (vpclmulqdq) : %s\n" "$(flag_status vpclmulqdq)"
-  printf "  AVX2      (avx2)       : %s\n" "$(flag_status avx2)"
-  printf "  AES-NI    (aes)        : %s\n" "$(flag_status aes)"
+  printf "  AVX-512   (avx512f)     : %s\n" "$(flag_status avx512f)"
+  printf "  GFNI      (gfni)        : %s\n" "$(flag_status gfni)"
+  printf "  VAES      (vaes)        : %s\n" "$(flag_status vaes)"
+  printf "  VPCLMUL   (vpclmulqdq)  : %s\n" "$(flag_status vpclmulqdq)"
+  printf "  AVX2      (avx2)        : %s\n" "$(flag_status avx2)"
+  printf "  AES-NI    (aes)         : %s\n" "$(flag_status aes)"
   printf "%b--------------------------------------------------------%b\n" "$C_DIM" "$C_RESET"
 
   if has_flag avx512f && has_flag gfni && has_flag vaes; then
@@ -126,16 +134,17 @@ if [ "$ARCH" = "x86_64" ] || [ "$ARCH" = "amd64" ]; then
     printf "结论     : 可触发 512-bit 宽位 AES-256-GCM + GFNI 并行 FEC，高带宽/重度丢包效率最佳。\n"
   elif has_flag vaes || has_flag avx512f; then
     CPU_TIER="T1 次旗舰加速"
-    printf "CPU 评级 : %s\n" "$(info "[T1 次旗舰加速] 满足高性能运行")"
+    printf "CPU 评级 : %s\n" "$(ok "[T1 次旗舰加速] 满足高性能运行")"
     printf "结论     : 支持部分宽位扩展，吞吐优于传统架构，但未凑齐 AVX-512+GFNI+VAES 三件套。\n"
   elif has_flag avx2 && has_flag aes; then
     CPU_TIER="T2 主流基础加速"
-    printf "CPU 评级 : %s\n" "$(warn "[T2 主流基础加速] 满足运行要求")"
+    printf "CPU 评级 : %s\n" "$(ok "[T2 主流基础加速] 满足运行要求")"
     printf "结论     : 走标准 AVX2 + AES-NI 路径，同等流量下 CPU 耗时约为 T0 机型的 2~3 倍。\n"
   else
     CPU_TIER="兜底兼容模式"
-    printf "CPU 评级 : %s\n" "$(warn "[兜底兼容模式] 可运行，高负载吞吐受限")"
-    printf "结论     : 无 AVX2，走标量路径（单核 8%% 丢包约 75 Mbps），仅建议轻负载使用。\n"
+    CPU_SEVERE=1
+    printf "CPU 评级 : %s\n" "$(fail "[兜底兼容模式] 缺少 AVX2/AES-NI，高负载性能严重受限")"
+    printf "结论     : 仅走标量兼容路径（单核 8%% 丢包约 75 Mbps），仅建议轻负载使用。\n"
   fi
 
 elif [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
@@ -150,14 +159,14 @@ elif [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
   printf "CPU 型号 : %s\n" "${MODEL:-ARM64 处理器}"
   printf "%b--------------------------------------------------------%b\n" "$C_DIM" "$C_RESET"
   printf "%b核心指令集检测 (ARM64):%b\n" "$C_BOLD" "$C_RESET"
-  printf "  ARM NEON  (asimd)      : %s\n" "$(flag_status asimd)"
-  printf "  ARM AES   (aes)        : %s\n" "$(flag_status aes)"
-  printf "  ARM PMULL (pmull)      : %s\n" "$(flag_status pmull)"
+  printf "  ARM NEON  (asimd)       : %s\n" "$(flag_status asimd)"
+  printf "  ARM AES   (aes)         : %s\n" "$(flag_status aes)"
+  printf "  ARM PMULL (pmull)       : %s\n" "$(flag_status pmull)"
   printf "%b--------------------------------------------------------%b\n" "$C_DIM" "$C_RESET"
 
   if has_flag asimd && has_flag aes; then
     CPU_TIER="ARM64 硬件加速"
-    printf "CPU 评级 : %s\n" "$(ok "[ARM64 加速] 满足运行要求")"
+    printf "CPU 评级 : %s\n" "$(ok "[ARM64 硬件加速] 满足运行要求")"
     printf "结论     : 自动调用 NEON 加速 FEC 纠错与硬件 AES 加密，多核低功耗表现稳定。\n"
   elif has_flag asimd; then
     CPU_TIER="ARM64 基础加速"
@@ -165,12 +174,14 @@ elif [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
     printf "结论     : 支持 NEON 加速 FEC，但加解密无硬件指令辅助，高带宽下 CPU 占用偏高。\n"
   else
     CPU_TIER="ARM64 兼容模式"
-    printf "CPU 评级 : %s\n" "$(warn "[ARM64 兼容模式] 可运行，吞吐受限")"
+    CPU_SEVERE=1
+    printf "CPU 评级 : %s\n" "$(fail "[ARM64 兼容模式] 缺少基础向量指令，性能严重受限")"
   fi
 else
   CPU_PASS=0
+  CPU_SEVERE=1
   printf "%b--------------------------------------------------------%b\n" "$C_DIM" "$C_RESET"
-  printf "CPU 评级 : %s\n" "$(fail "[非主流架构] 官方预编译仅提供 amd64 / arm64，请确认是否需自行编译")"
+  printf "CPU 评级 : %s\n" "$(fail "[非主流架构] 官方预编译仅提供 amd64 / arm64，无法直接使用")"
 fi
 
 # ---------- 其他硬件与内核前置条件检测 ----------
@@ -178,16 +189,18 @@ printf "%b--------------------------------------------------------%b\n" "$C_DIM"
 printf "%b其他硬件与内核前置条件检测:%b\n" "$C_BOLD" "$C_RESET"
 
 # 1. 内存与 Swap
+MEM_SEVERE=0
 if [ "$MEM_TOTAL" -ge 1024 ]; then
   MEM_MSG="$(ok "[充裕 - 支持 -peers 多用户与高丢包大缓冲]")"
 elif [ "$MEM_TOTAL" -ge 512 ]; then
-  MEM_MSG="$(info "[满足 - 适合单人或少量设备，多用户建议 >= 1 GiB]")"
+  MEM_MSG="$(ok "[满足 - 适合单人或少量设备，多用户建议 >= 1 GiB]")"
 else
-  MEM_MSG="$(warn "[偏紧 - 仅限轻度单人，开启 -peers 易触发 OOM]")"
+  MEM_SEVERE=1
+  MEM_MSG="$(fail "[严重偏紧 - 开启 -peers 或重度 FEC 极易触发 OOM]")"
 fi
 printf "  内存状态 : 总计 %s MiB / 可用 %s MiB / Swap %s MiB %s\n" "$MEM_TOTAL" "$MEM_AVAIL" "$SWAP_TOTAL" "$MEM_MSG"
 
-# 2. TUN 网卡真实可用性检测（区分“仅存在空节点”与“内核真实放行”）
+# 2. TUN 网卡真实可用性检测
 TUN_OK=0
 if [ -c /dev/net/tun ]; then
   if command -v timeout >/dev/null 2>&1; then
@@ -225,7 +238,7 @@ if [ "$HAS_IPTABLES" -eq 1 ] && [ "$IS_ROOT" -eq 1 ]; then
 elif [ "$HAS_IPTABLES" -eq 1 ] && [ "$IS_ROOT" -eq 0 ]; then
   printf "  Fake-TCP : %s (iptables 已安装，但运行时需 root 或 CAP_NET_RAW 权限)\n" "$(warn "需提权")"
 else
-  printf "  Fake-TCP : %s (未检测到 iptables；如需 Fake-TCP 请先安装 iptables)\n" "$(warn "缺少依赖")"
+  printf "  Fake-TCP : %s (未检测到 iptables；默认 UDP 不受影响，用 Fake-TCP 时需安装)\n" "$(warn "缺少依赖")"
 fi
 
 # 4. IPv4 转发检测（tsubasa-tun -gateway 必需）
@@ -233,10 +246,10 @@ IP_FWD=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo "未知")
 if [ "$IP_FWD" = "1" ]; then
   printf "  IPv4转发 : %s (net.ipv4.ip_forward = 1，已满足网关转发)\n" "$(ok "已开启")"
 else
-  printf "  IPv4转发 : %s (当前值: %s；服务端启用 -gateway 时需设为 1)\n" "$(warn "未开启")" "$IP_FWD"
+  printf "  IPv4转发 : %s (当前值: %s；启用 -gateway 时需设为 1)\n" "$(warn "未开启")" "$IP_FWD"
 fi
 
-# 5. UDP 缓冲区检测（高吞吐 UDP / QUIC 拟态 / FEC 关键调优项）
+# 5. UDP 缓冲区检测
 RMEM_MAX=$(cat /proc/sys/net/core/rmem_max 2>/dev/null || echo 0)
 WMEM_MAX=$(cat /proc/sys/net/core/wmem_max 2>/dev/null || echo 0)
 case "$RMEM_MAX" in ''|*[!0-9]*) RMEM_MAX=0 ;; esac
@@ -246,25 +259,61 @@ WMEM_MB=$(awk "BEGIN{printf \"%.2f\", $WMEM_MAX/1048576}")
 if [ "$RMEM_MAX" -ge 4194304 ] && [ "$WMEM_MAX" -ge 4194304 ]; then
   printf "  UDP 缓冲 : %s (rmem_max=%s MiB / wmem_max=%s MiB)\n" "$(ok "充裕")" "$RMEM_MB" "$WMEM_MB"
 else
-  printf "  UDP 缓冲 : %s (rmem_max=%s MiB / wmem_max=%s MiB；大带宽建议调至 >= 4 MiB)\n" "$(warn "偏小")" "$RMEM_MB" "$WMEM_MB"
+  printf "  UDP 缓冲 : %s (rmem_max=%s MiB / wmem_max=%s MiB；大带宽建议 >= 4 MiB)\n" "$(warn "偏小")" "$RMEM_MB" "$WMEM_MB"
 fi
 
-# 6. 多核并发建议
-if [ "$CORES" -ge 2 ]; then
-  printf "  多核建议 : %s (可在服务端启用 -workers %s 通过 SO_REUSEPORT 分摊负载)\n" "$(ok "支持多核")" "$CORES"
+# 6. BBR 拥塞控制检测（新增）
+TCP_CC=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo "未知")
+if [ "$TCP_CC" = "bbr" ]; then
+  printf "  BBR 加速 : %s (当前拥塞控制: %s)\n" "$(ok "已开启")" "$TCP_CC"
 else
-  printf "  多核建议 : %s (当前为单核，高丢包重度 FEC 下容易跑满单核上限)\n" "$(warn "单核受限")"
+  printf "  BBR 加速 : %s (当前: %s；非硬性要求，开启可改善常规 TCP 表现)\n" "$(warn "未开启")" "$TCP_CC"
+fi
+
+# 7. 文件句柄上限检测（新增）
+NOFILE=$(ulimit -n 2>/dev/null || echo 0)
+case "$NOFILE" in ''|*[!0-9]*) NOFILE=0 ;; esac
+if [ "$NOFILE" -ge 65535 ]; then
+  printf "  文件句柄 : %s (ulimit -n = %s，满足高并发需求)\n" "$(ok "充裕")" "$NOFILE"
+elif [ "$NOFILE" -ge 1024 ]; then
+  printf "  文件句柄 : %s (ulimit -n = %s；单人够用，多用户建议 systemd 配 LimitNOFILE=65535)\n" "$(warn "默认偏小")" "$NOFILE"
+else
+  printf "  文件句柄 : %s (ulimit -n = %s；上限过低，极易报错 too many open files)\n" "$(fail "严重过低")" "$NOFILE"
+fi
+
+# 8. 系统时间同步检测（新增：防握手重放窗口报错）
+NTP_SYNC="no"
+if command -v timedatectl >/dev/null 2>&1; then
+  if timedatectl show -p NTPSynchronized --value 2>/dev/null | grep -qi '^yes$'; then
+    NTP_SYNC="yes"
+  elif timedatectl status 2>/dev/null | grep -qiE 'System clock synchronized:[[:space:]]*yes|NTP synchronized:[[:space:]]*yes'; then
+    NTP_SYNC="yes"
+  fi
+elif command -v chronyc >/dev/null 2>&1 && chronyc tracking >/dev/null 2>&1; then
+  NTP_SYNC="yes"
+fi
+if [ "$NTP_SYNC" = "yes" ]; then
+  printf "  时间同步 : %s (NTP 已同步，避免握手防重放时间差报错)\n" "$(ok "正常")"
+else
+  printf "  时间同步 : %s (未检测到 NTP 同步，请确认系统时间与标准时间一致)\n" "$(warn "未确认")"
+fi
+
+# 9. 核心参考（单核/多核均按非关键参考项标黄）
+if [ "$CORES" -ge 2 ]; then
+  printf "  核心参考 : %s (共 %s 核，服务端可加 -workers %s 分摊负载)\n" "$(warn "多核")" "$CORES" "$CORES"
+else
+  printf "  核心参考 : %s (仅 1 核，高丢包重度 FEC 下容易跑满单核上限)\n" "$(warn "单核")"
 fi
 
 # ---------- 综合评估与启动参考 ----------
 printf "%b--------------------------------------------------------%b\n" "$C_DIM" "$C_RESET"
 printf "%b综合评估与建议:%b\n" "$C_BOLD" "$C_RESET"
-if [ "$CPU_PASS" -eq 1 ] && [ "$TUN_OK" -eq 1 ]; then
-  printf "  部署结论 : %s (评级: %s)\n" "$(ok "符合 Tsubasa 服务端完整部署条件")" "$CPU_TIER"
-elif [ "$CPU_PASS" -eq 1 ]; then
-  printf "  部署结论 : %s (评级: %s，受限于 TUN 无法跑 tsubasa-tun -streams)\n" "$(warn "仅满足基础代理模式")" "$CPU_TIER"
-else
+if [ "$CPU_PASS" -eq 0 ]; then
   printf "  部署结论 : %s\n" "$(fail "架构不匹配官方预编译包，建议更换 amd64/arm64 机型")"
+elif [ "$TUN_OK" -eq 0 ] || [ "$MEM_SEVERE" -eq 1 ] || [ "$CPU_SEVERE" -eq 1 ]; then
+  printf "  部署结论 : %s (评级: %s，存在硬件或内核短板，请重点查看上方红字项)\n" "$(fail "存在明显缺陷，不建议作为主力节点")" "$CPU_TIER"
+else
+  printf "  部署结论 : %s (评级: %s)\n" "$(ok "符合 Tsubasa 服务端完整部署条件")" "$CPU_TIER"
 fi
 
 REC_FLAGS=""
@@ -275,11 +324,14 @@ if [ -n "$REC_FLAGS" ]; then
   printf "  推荐参数 :%s\n" "$REC_FLAGS"
 fi
 
-if [ "$IP_FWD" != "1" ] || [ "$RMEM_MAX" -lt 4194304 ] || [ "$WMEM_MAX" -lt 4194304 ]; then
-  printf "  内核调优 : 可按需执行以下命令优化转发与 UDP 吞吐：\n"
+if [ "$IP_FWD" != "1" ] || [ "$RMEM_MAX" -lt 4194304 ] || [ "$WMEM_MAX" -lt 4194304 ] || [ "$TCP_CC" != "bbr" ]; then
+  printf "  内核调优 : 可按需执行以下命令一键优化：\n"
   [ "$IP_FWD" != "1" ] && printf "             sysctl -w net.ipv4.ip_forward=1\n"
   if [ "$RMEM_MAX" -lt 4194304 ] || [ "$WMEM_MAX" -lt 4194304 ]; then
     printf "             sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000\n"
+  fi
+  if [ "$TCP_CC" != "bbr" ]; then
+    printf "             sysctl -w net.core.default_qdisc=fq net.ipv4.tcp_congestion_control=bbr\n"
   fi
 fi
 printf "%b========================================================%b\n" "$C_CYAN" "$C_RESET"
