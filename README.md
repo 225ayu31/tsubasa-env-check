@@ -10,38 +10,32 @@
 
 ## 检测维度
 
-- **基础环境**：系统架构（`x86_64` / `aarch64`）、虚拟化类型（KVM / LXC / OpenVZ 等）、CPU 型号与逻辑核心数
-- **CPU 指令集评级**：检测 `avx512f`、`gfni`、`vaes`、`vpclmulqdq`、`avx2`、`aes` 以及 ARM64 `asimd (NEON)`、`aes` 支持情况，自动划分加速梯队
-- **内存余量评估**：读取总内存与可用内存，结合 Argon2id 密钥派生（64 MiB）与 `-peers` 多用户缓冲评估 OOM 风险
-- **TUN 网卡检测**：校验 `/dev/net/tun` 是否可用（决定能否开启 `tsubasa-tun -streams` 网关加速）
-- **Fake-TCP 依赖检查**：确认 `iptables` 是否已安装（用于 `-transport faketcp` / `auto` 下发临时 RST 丢弃规则）
-- **多核并发建议**：根据核心数给出服务端 `-workers`（`SO_REUSEPORT`）启动参数建议
+- **基础环境**：系统发行版、内核版本、系统架构（`x86_64` / `aarch64`）、虚拟化类型、CPU 型号与逻辑核心数
+- **CPU 指令集评级**：检测 `avx512f`、`gfni`、`vaes`、`vpclmulqdq`、`avx2`、`aes` 以及 ARM64 `asimd (NEON)`、`aes`、`pmull` 支持情况，自动划分加速梯队
+- **内存余量评估**：读取总内存、可用内存与 Swap，结合 Argon2id 密钥派生（64 MiB）与 `-peers` 多用户缓冲评估 OOM 风险
+- **TUN 网卡真实可用性检测**：实际校验 `/dev/net/tun` 内核放行状态（决定能否开启 `tsubasa-tun -streams` 网关加速）
+- **Fake-TCP 与内核参数检查**：确认 `root` 权限、`iptables`、`net.ipv4.ip_forward` 及 UDP 缓冲区（`rmem_max` / `wmem_max`）状态
+- **自动调优与启动建议**：根据硬件结果自动输出 `-workers` / `-streams` / `-transport auto` 参考参数与缺失项的 `sysctl` 调优命令
 
 ---
 
 ## 快速使用
 
-### 1. 生成最小权限 Token（仅首次需要）
+### 1. 远程一键运行（推荐）
 
-由于本仓库为 **Private（私有）**，直接拉取会返回 `404`。请先在 GitHub 生成专用只读 Token：
-
-1. 进入 GitHub **Settings** → 左侧底部 **Developer settings** → **Personal access tokens** → **Fine-grained tokens** → **Generate new token**
-2. **Repository access** 选择 **Only select repositories**，仅勾选 `tsubasa-env-check`
-3. **Repository permissions** 中仅将 **Contents** 设为 **Read-only**，其余权限保持默认无权限
-4. 生成后妥善保存该 `github_pat_...` 密钥
-
-### 2. 远程一键运行（推荐）
-
-在目标 Linux 服务器终端执行（将 `<你的Token>` 替换为上一步生成的密钥）：
+在目标 Linux 服务器终端直接执行：
 
 ```bash
-curl -fsSL -H "Authorization: Bearer <你的Token>" \
-  [https://raw.githubusercontent.com/225ayu31/tsubasa-env-check/main/check.sh](https://raw.githubusercontent.com/225ayu31/tsubasa-env-check/main/check.sh) | bash
+curl -fsSL [https://raw.githubusercontent.com/225ayu31/tsubasa-env-check/main/check.sh](https://raw.githubusercontent.com/225ayu31/tsubasa-env-check/main/check.sh) | bash
 ```
 
-### 3. 本地运行
+如需关闭终端颜色输出（例如保存日志到文件）：
 
-若已将脚本克隆或下载至服务器本地：
+```bash
+curl -fsSL [https://raw.githubusercontent.com/225ayu31/tsubasa-env-check/main/check.sh](https://raw.githubusercontent.com/225ayu31/tsubasa-env-check/main/check.sh) | bash -s -- --no-color
+```
+
+### 2. 本地运行
 
 ```bash
 chmod +x check.sh
@@ -56,27 +50,35 @@ chmod +x check.sh
 ========================================================
            Tsubasa 协议硬件与运行环境检测报告           
 ========================================================
+操作系统 : Debian GNU/Linux 12 (bookworm)
+内核版本 : 6.1.0-28-amd64
 系统架构 : x86_64
 虚拟化   : kvm
 CPU 核心 : 2 核
 CPU 型号 : AMD EPYC 9654 96-Core Processor
 --------------------------------------------------------
-核心指令集检测:
-  AVX-512   (avx512f)   : 支持
-  GFNI      (gfni)      : 支持
-  VAES      (vaes)      : 支持
-  VPCLMUL   (vpclmulqdq): 支持
-  AVX2      (avx2)      : 支持
-  AES-NI    (aes)       : 支持
+核心指令集检测 (x86_64):
+  AVX-512   (avx512f)    : 支持
+  GFNI      (gfni)       : 支持
+  VAES      (vaes)       : 支持
+  VPCLMUL   (vpclmulqdq) : 支持
+  AVX2      (avx2)       : 支持
+  AES-NI    (aes)        : 支持
 --------------------------------------------------------
 CPU 评级 : [T0 满血加速] 完全符合官方推荐最高配置
 结论     : 可触发 512-bit 宽位 AES-256-GCM + GFNI 并行 FEC，高带宽/重度丢包效率最佳。
 --------------------------------------------------------
 其他硬件与内核前置条件检测:
-  内存状态 : 总计 2048 MiB / 可用 1760 MiB [满足]
-  TUN 网卡 : 可用 (/dev/net/tun 存在，可运行 tsubasa-tun -streams)
-  Fake-TCP : iptables 已就绪 (需 root 或 CAP_NET_RAW 权限配合 raw socket)
-  多核建议 : 可在服务端启用 -workers 2 通过 SO_REUSEPORT 分摊负载
+  内存状态 : 总计 2048 MiB / 可用 1760 MiB / Swap 0 MiB [充裕 - 支持 -peers 多用户与高丢包大缓冲]
+  TUN 网卡 : 可用 (/dev/net/tun 已验证可用，可运行 tsubasa-tun -streams)
+  Fake-TCP : 就绪 (root + iptables 已就绪，可启用 -transport faketcp/auto)
+  IPv4转发 : 已开启 (net.ipv4.ip_forward = 1，已满足网关转发)
+  UDP 缓冲 : 充裕 (rmem_max=7.15 MiB / wmem_max=7.15 MiB)
+  多核建议 : 支持多核 (可在服务端启用 -workers 2 通过 SO_REUSEPORT 分摊负载)
+--------------------------------------------------------
+综合评估与建议:
+  部署结论 : 符合 Tsubasa 服务端完整部署条件 (评级: T0 满血加速)
+  推荐参数 : -workers 2 -streams -transport auto
 ========================================================
 ```
 
@@ -112,17 +114,10 @@ Tsubasa 无强制最低指令集门槛，但在开启 FEC 前向纠错与高吞�
 ## 常见问题排查
 
 - **拉取脚本时报错 `curl: (22) The requested URL returned error: 404`**
-  检查 Token 是否过期、是否已授权 `tsubasa-env-check` 仓库的 `Contents: Read-only` 权限，以及请求头格式是否为 `Authorization: Bearer <Token>`。
-- **检测提示 `TUN 网卡 : 缺失!`**
-  在 VPS 面板中检查是否有“启用 TUN/TAP”开关；若为宿主机强制禁用的共享容器，则只能放弃 `tsubasa-tun` 网关模式或更换 KVM 机型。
-- **检测提示 `Fake-TCP : 未检测到 iptables`**
+  请确认当前仓库可见性已设置为 **Public**（私有仓库无法免认证通过 `raw.githubusercontent.com` 拉取）。
+- **检测提示 `TUN 网卡 : 缺失` 或 `不可用`**
+  在 VPS 面板中检查是否有“启用 TUN/TAP”开关；若为宿主机强制禁用的共享容器，则无法开启 `tsubasa-tun` 网关模式，需更换 KVM 机型。
+- **检测提示 `Fake-TCP : 缺少依赖`**
   Debian / Ubuntu 系统执行 `apt update && apt install -y iptables` 即可补齐依赖。
 - **老旧 CPU 运行第三方内核报 `Illegal instruction`**
   官方预编译的 `tsubasa` / `yamabiko` 二进制默认兼容无 AVX2 的老旧 x86_64 处理器；若使用社区编译的第三方内核报错，通常是因为构建时指定了 `GOAMD64=v3`，需改用 `GOAMD64=v1` 重新编译。
-
----
-
-## 安全提示
-
-- 请勿将真实的 GitHub Personal Access Token 直接写入本仓库的 `README.md` 或任何脚本文件中提交。
-- 建议为该 Token 设置合理的有效期，如在公用或临时测试机器上执行过命令，结束后及时清理终端历史记录（`history -c`）。
